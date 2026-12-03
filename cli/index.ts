@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { withLocalLock } from "../core/localStore.ts";
+import { ProgressBusyError, withLocalLock } from "../core/localStore.ts";
 // Renown CLI.  renown [tick | commit <repo> | recap | heartbeat | watch]
 //   (no args)        → interactive TUI
 //   tick             → engine heartbeat (score new work, stats, achievements, submit)
@@ -230,11 +230,16 @@ const PARSE_TOOL: Record<string, (output: string, exit: number) => number> = {
 };
 
 const [, , cmd, arg] = process.argv;
+// Hooks run inside an agent's turn, so they wait briefly for the progress lock, never minutes.
+const HOOK_LOCK_WAIT_MS = 10_000;
+const skipWhenBusy = (error: unknown) => { if (!(error instanceof ProgressBusyError)) throw error; };
 const dispatch = async () => {
 switch (cmd) {
   case "tick": await runEvent("tick"); break;
   case "commit": await runEvent("commit", arg); break;
-  case "heartbeat": registerCwdRepo(); await runEvent("tick"); break;
+  // Agents run this after every turn. When another agent holds the progress lock, skip this
+  // tick instead of stalling the turn: the next one scores anything this one would have.
+  case "heartbeat": registerCwdRepo(); await runEvent("tick", undefined, { waitMs: HOOK_LOCK_WAIT_MS }).catch(skipWhenBusy); break;
   case "statusline": {
     // drain one queued celebration per refresh (the parade); fall back to the base HUD
     const { popCelebration } = await import("../core/celebrate.ts");
@@ -882,5 +887,10 @@ switch (cmd) {
 }
 
 };
-if (["agent", "claude", "codex", "cursor", "copilot", "aider", "gemini", "goose", "windsurf", "openhands", "devin", "adopt"].includes(cmd ?? "")) await withLocalLock(dispatch);
+if (["agent", "claude", "codex", "cursor", "copilot", "aider", "gemini", "goose", "windsurf", "openhands", "devin", "adopt"].includes(cmd ?? "")) {
+  // `--quiet` is the hook form (SessionStart): wait briefly and skip when busy, like heartbeat.
+  const hook = process.argv.includes("--quiet") || process.argv.includes("-q");
+  const run = withLocalLock(dispatch, undefined, hook ? { waitMs: HOOK_LOCK_WAIT_MS } : {});
+  await (hook ? run.catch(skipWhenBusy) : run);
+}
 else await dispatch();

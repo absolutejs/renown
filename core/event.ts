@@ -87,7 +87,7 @@ function memTick(s: State) {
 }
 function memTickMem(): number { try { const t = readFileSync("/proc/meminfo", "utf8"); const kB = (k: string) => Number(t.match(new RegExp(`^${k}:\\s+(\\d+)`, "m"))?.[1] ?? 0); const tot = kB("MemTotal"); return tot ? Math.round((1 - kB("MemAvailable") / tot) * 100) : 0; } catch { return 0; } }
 
-export async function runEvent(cmd?: string, arg?: string) {
+export async function runEvent(cmd?: string, arg?: string, lock: { waitMs?: number } = {}) {
   return withLocalLock(async () => {
     const s = loadState(); ensureDailyQuests(s);
     const totalBefore = totalLevel(s.skillXp);
@@ -110,5 +110,5 @@ export async function runEvent(cmd?: string, arg?: string) {
     // epic moments (a 99 / legendary) take over the terminal with full ASCII fanfare
     const epic = cels.find(c => c.tier >= 4);
     if (epic && process.stdout.isTTY) { const { play, epicFrames } = await import("./ascii.ts"); await play(epicFrames(epic.text), { delay: 100 }); }
-  });
+  }, undefined, lock);
 }
