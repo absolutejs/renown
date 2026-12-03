@@ -1,7 +1,7 @@
 // Shared by the Node CLI and Bun engine. A failed read must never become a new save.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 
@@ -66,14 +66,29 @@ export function writeJson(path: string, value: object) {
   atomicWrite(path, JSON.stringify(value));
 }
 
+// A live holder refreshes the lock every LOCK_REFRESH_MS. One that has not for LOCK_STALE_MS
+// is gone (a hook killed at its timeout, a closed terminal) and its lock is taken over. This
+// was ten minutes, during which every agent's stop hook waited two minutes and then failed.
+const LOCK_REFRESH_MS = 5_000;
+const LOCK_STALE_MS = 30_000;
+const DEFAULT_WAIT_MS = 120_000;
+const RELEASE_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const SIGNAL_EXIT_CODES: Record<(typeof RELEASE_SIGNALS)[number], number> = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
+
+export class ProgressBusyError extends Error {
+  constructor() { super("Renown progress is busy; no save was changed. Retry the command."); this.name = "ProgressBusyError"; }
+}
+
 // Serializes entire read/modify/write operations, including asynchronous commit scoring.
 // Readers need no lock: every published file is a complete, fsynced JSON document.
-export async function withLocalLock<T>(fn: () => T | Promise<T>, directory = localDirectory()): Promise<T> {
+// `waitMs` bounds how long to wait for another holder: hooks pass a short one and skip
+// their tick when busy, since the next tick catches up on anything they would have scored.
+export async function withLocalLock<T>(fn: () => T | Promise<T>, directory = localDirectory(), { waitMs = DEFAULT_WAIT_MS }: { waitMs?: number } = {}): Promise<T> {
   if (context.getStore() === directory) return fn();
   mkdirSync(directory, { recursive: true });
   const lock = join(directory, ".progress-lock");
   const token = randomUUID();
-  const deadline = Date.now() + 120_000;
+  const deadline = Date.now() + waitMs;
   while (true) {
     try { mkdirSync(lock); break; }
     catch (error) {
@@ -81,25 +96,30 @@ export async function withLocalLock<T>(fn: () => T | Promise<T>, directory = loc
       // A crashed process cannot refresh its lease. Never use PID alone: hooks may
       // run in separate PID namespaces which reuse the same process numbers.
       try {
-        if (Date.now() - statSync(lock).mtimeMs > 600_000) {
+        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) {
           const abandoned = `${lock}.abandoned.${token}`;
           renameSync(lock, abandoned);
           rmSync(abandoned, { recursive: true });
           continue;
         }
       } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
-      if (Date.now() >= deadline) throw new Error("Renown progress is busy; no save was changed. Retry the command.");
+      if (Date.now() >= deadline) throw new ProgressBusyError();
       await new Promise(resolve => setTimeout(resolve, 25));
     }
   }
   const owner = join(lock, "owner");
   writeFileSync(owner, token);
-  const { utimesSync } = await import("node:fs");
-  const heartbeat = setInterval(() => { const now = new Date(); try { utimesSync(lock, now, now); } catch {} }, 5_000);
+  const release = () => { try { if (readFileSync(owner, "utf8") === token) rmSync(lock, { recursive: true }); } catch {} };
+  // A hook stopped at its timeout gets SIGTERM: release the lock before exiting rather than
+  // leave it for the next agent to wait out. SIGKILL cannot be caught; staleness covers it.
+  const onSignal = (signal: (typeof RELEASE_SIGNALS)[number]) => { release(); process.exit(SIGNAL_EXIT_CODES[signal]); };
+  for (const signal of RELEASE_SIGNALS) process.once(signal, onSignal);
+  const heartbeat = setInterval(() => { const now = new Date(); try { utimesSync(lock, now, now); } catch {} }, LOCK_REFRESH_MS);
   heartbeat.unref();
   try { return await context.run(directory, fn); }
   finally {
     clearInterval(heartbeat);
-    if (existsSync(owner) && readFileSync(owner, "utf8") === token) rmSync(lock, { recursive: true });
+    for (const signal of RELEASE_SIGNALS) process.off(signal, onSignal);
+    release();
   }
 }
