@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/renown",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "homepage": "https://github.com/absolutejs/renown",
   "bugs": {
     "url": "https://github.com/absolutejs/renown/issues"
@@ -87,6 +87,7 @@
     "greet": "bun run cli/index.ts greet",
     "recap": "bun run cli/index.ts recap",
     "tui": "bun run cli/index.ts",
+    "build": "bun run build:cli && bun run build:manifest",
     "build:cli": "bun build cli/api.ts --target=node --outfile=dist/cli.mjs && chmod +x dist/cli.mjs",
     "typecheck": "bunx tsc --noEmit",
     "typecheck:web": "bunx tsc -p web/tsconfig.json --noEmit",
