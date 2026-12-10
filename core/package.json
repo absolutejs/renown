@@ -9,6 +9,6 @@
     "./achievements/*": "./achievements/*.ts"
   },
   "dependencies": {
-    "@absolutejs/collectibles": "0.1.2"
+    "@absolutejs/collectibles": "0.1.4"
   }
 }
