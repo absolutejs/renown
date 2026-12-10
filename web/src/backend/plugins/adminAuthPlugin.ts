@@ -127,7 +127,7 @@ export const adminAuthPlugin = ({ db }: Deps) =>
     .get("/api/admin/attestations", async ({ query, request, set }) => {
       const admin = await requireAdmin(db, request);
       if (!admin) { set.status = 401; return { error: "not admin" }; }
-      const limit = Math.min(200, Math.max(1, Number(query.n ?? 50)));
+      const limit = Math.min(200, Math.max(1, Number(query.n ?? 50) || 50));
       const conds = [];
       if (typeof query.provider === "string" && query.provider) conds.push(eq(aiAttestationEvents.provider, query.provider));
       if (typeof query.kind === "string" && query.kind) conds.push(eq(aiAttestationEvents.kind, query.kind));
@@ -201,7 +201,7 @@ export const adminAuthPlugin = ({ db }: Deps) =>
     .get("/api/admin/webhook-deliveries", async ({ query, request, set }) => {
       const admin = await requireAdmin(db, request);
       if (!admin) { set.status = 401; return { error: "not admin" }; }
-      const limit = Math.min(200, Math.max(1, Number(query.n ?? 50)));
+      const limit = Math.min(200, Math.max(1, Number(query.n ?? 50) || 50));
       const conds = [];
       if (typeof query.eventKind === "string" && query.eventKind) conds.push(eq(webhookDeliveries.eventKind, query.eventKind));
       if (query.failed === "true") conds.push(sql`(${webhookDeliveries.statusCode} is null or ${webhookDeliveries.statusCode} >= 400)`);

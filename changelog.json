@@ -6,6 +6,20 @@
 			"changes": [
 				{
 					"kind": "fixed",
+					"summary": "Depends on @absolutejs/wallet 0.11.0, so an app installs one copy"
+				},
+				{
+					"kind": "fixed",
+					"summary": "Depends on drizzle-orm 1.0.0-rc.6 (the release @absolutejs/wallet 0.11.0 and @absolutejs/auth 0.111.0 are typed against), so an app installs one copy and the db/schema.ts tables stay assignable to PgTable"
+				}
+			],
+			"date": "2026-12-10",
+			"version": "0.3.13"
+		},
+		{
+			"changes": [
+				{
+					"kind": "fixed",
 					"summary": "Builds its manifest with typebox 1.x, which @absolutejs/manifest 0.10 requires; with @sinclair/typebox, the manifest's tools were refused when called",
 					"symbols": [
 						"manifest"

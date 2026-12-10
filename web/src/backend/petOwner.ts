@@ -25,7 +25,7 @@ export const findPetOwner = async (seed: string): Promise<PetOwner> => {
     .where(eq(wildSeedSources.petSeed, seed)).limit(1))[0];
   const row = src
     ? (await gameDb.select({ login: players.githubLogin, handle: players.handle, tier: players.tier, isAi: players.isAi }).from(players).where(eq(players.id, src.playerId)).limit(1))[0]
-    : (await gameDb.select({ login: players.githubLogin, handle: players.handle, tier: players.tier, isAi: players.isAi }).from(players).where(sql`${players.wild} @> ${JSON.stringify([seed])}::jsonb`).limit(1))[0];
+    : (await gameDb.select({ login: players.githubLogin, handle: players.handle, tier: players.tier, isAi: players.isAi }).from(players).where(sql`${players.wild} @> ${JSON.stringify([seed])}::text::jsonb`).limit(1))[0];
   if (!row) return null;
   return {
     login: row.login,

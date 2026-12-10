@@ -82,7 +82,7 @@ export const apiPlugin = ({ accessTokenStore }: ApiDeps) => {
       material: query.material, colorway: query.colorway, pattern: query.pattern,
     }))
     .get("/top", async ({ query }) => {
-      const n = Math.min(TOP_MAX, Number(query.n ?? 20));
+      const n = Math.max(1, Math.min(TOP_MAX, Number(query.n ?? 20) || 20));
       if (query.skill) {
         const skill = String(query.skill);
         // Verified-first: rank by GitHub-scored verified_skill_xp, self-reported as fallback, and
@@ -199,7 +199,7 @@ export const apiPlugin = ({ accessTokenStore }: ApiDeps) => {
     // contributes to by total verified XP, each linking to its /project board. Closes the
     // discovery loop: profiles → repos → boards → more profiles.
     .get("/projects/top", async ({ query }) => {
-      const n = Math.min(24, Math.max(1, Number(query.n ?? 12)));
+      const n = Math.min(24, Math.max(1, Number(query.n ?? 12) || 12));
       return loadTopProjects(n, normalizeProjectWindow(query.window));
     })
     // A whole org's renown — its repos + top contributors across them. Shared loader (../org.ts).
@@ -647,7 +647,7 @@ export const apiPlugin = ({ accessTokenStore }: ApiDeps) => {
     // leaderboards on the home page ("Top reviewers", "Top maintainers", …).
     .get("/merit/top/:dim", async ({ params, query }) => {
       const dim = String(params.dim ?? "");
-      const limit = Math.min(Number(query.limit ?? 25), TOP_MAX);
+      const limit = Math.max(1, Math.min(Number(query.limit ?? 25) || 25, TOP_MAX));
       const colMap: Record<string, typeof players.verifiedScore> = {
         merit: players.meritScore as unknown as typeof players.verifiedScore,
         reviews: players.prReviewsCount as unknown as typeof players.verifiedScore,
@@ -710,7 +710,7 @@ export const apiPlugin = ({ accessTokenStore }: ApiDeps) => {
         for (const r of rows) rarity[r.id] = tp ? +((r.unlocks / tp) * 100).toFixed(1) : 0;
         return { players: tp, rarity };
       }
-      const n = Math.min(ACH_MAX, Number(query.n ?? 500));
+      const n = Math.max(1, Math.min(ACH_MAX, Number(query.n ?? 500) || 500));
       const rows = await gameDb.select().from(achievements).orderBy(desc(achievements.unlockCount)).limit(n);
       return { players: tp, achievements: rows.map((r) => ({ id: r.id, name: r.name, tier: r.tier, unlocks: r.unlockCount, rarity: tp ? +((r.unlockCount / tp) * 100).toFixed(1) : 0 })) };
     })
@@ -729,7 +729,7 @@ export const apiPlugin = ({ accessTokenStore }: ApiDeps) => {
     // show; nothing private. Cacheable; the underlying state changes only when someone
     // attests/clears.
     .get("/attestations", async ({ query }) => {
-      const n = Math.min(100, Number(query.n ?? 30));
+      const n = Math.max(1, Math.min(100, Number(query.n ?? 30) || 30));
       // ?after=<isoTimestamp> → "give me attestations older than this" — incremental
       // pagination for feed readers catching up without re-pulling. The cursor is the
       // claimedAt timestamp from the previous oldest item.

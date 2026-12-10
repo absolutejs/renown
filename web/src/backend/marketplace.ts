@@ -106,7 +106,7 @@ export const createMarketBuyOrder = async (buyerPlayerId: string, input: unknown
   };
   const days = normalizeOrderDuration(body.expiresInDays);
   const expiresAt = new Date(Date.now() + days * 86_400_000); const id = `buy:${crypto.randomUUID()}`; const key = `buy-order:create:${id}`;
-  const result = await gameDb.execute(sql`select * from create_market_buy_order(${id},${buyerPlayerId},${JSON.stringify(criteria)}::jsonb,${priceCents},${expiresAt},${key})`);
+  const result = await gameDb.execute(sql`select * from create_market_buy_order(${id},${buyerPlayerId},${JSON.stringify(criteria)}::text::jsonb,${priceCents},${expiresAt},${key})`);
   if (!result.rows.length) throw new Error("buy order was not created");
   return { id, criteria, priceCents, expiresAt, template };
 };
