@@ -18,9 +18,10 @@
   },
   "dependencies": {
     "@absolutejs/absolute": "0.20.0-beta.493",
-    "@absolutejs/auth": "0.111.0",
+    "@absolutejs/auth": "0.117.2",
     "@absolutejs/collectibles": "0.1.4",
-    "@absolutejs/linked-providers": "0.0.8",
+    "@absolutejs/health": "0.7.0",
+    "@absolutejs/linked-providers": "0.0.12",
     "@absolutejs/rate-limit": "0.8.2",
     "@absolutejs/renown-core": "workspace:*",
     "@absolutejs/sync": "3.4.6",
