@@ -14,6 +14,7 @@ import { gameDb } from "../sync.ts";
 import { resolvePlayerByUserSub } from "../resolvePlayer.ts";
 import { adminCookieAttrs, adminCookieName, issueAdminToken, verifyAdminToken } from "../admin/adminCookie";
 import { isTier, normalizeTier, type Tier } from "../billing/tiers";
+import { healthChecker } from "../health";
 
 type Deps = { db: NeonHttpDatabase<SchemaType> };
 
@@ -241,6 +242,10 @@ export const adminAuthPlugin = ({ db }: Deps) =>
       void deliverWebhook(url, row.eventKind, row.payload as Record<string, unknown>);
       console.log(`[renown:admin] ${admin.sub} → replay delivery ${row.id} (${row.eventKind})`);
       return { ok: true, replaying: row.id, eventKind: row.eventKind };
+    })
+    .get("/api/admin/health", async ({ request, set }) => {
+      const admin = await requireAdmin(db, request); if (!admin) { set.status = 401; return { error: "not admin" }; }
+      return healthChecker.run("readiness");
     })
     .get("/api/admin/marketplace/health", async ({ request, set }) => {
       const admin = await requireAdmin(db, request); if (!admin) { set.status = 401; return { error: "not admin" }; }
