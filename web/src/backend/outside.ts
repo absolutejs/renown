@@ -14,12 +14,23 @@ export class OutsideServiceError extends Error {
     readonly kind: RenownFailureKind,
     readonly status: number,
     message: string,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { retryAt?: number },
   ) {
     super(message, options);
     this.name = "OutsideServiceError";
+    if (options?.retryAt !== undefined) this.retryAt = options.retryAt;
   }
+  /** When a rate limit says it lifts (epoch ms), from GitHub's
+   *  x-ratelimit-reset or a retry-after header. */
+  readonly retryAt?: number;
 }
+
+const retryAtOf = (response: Response) => {
+  const after = Number(response.headers.get("retry-after"));
+  if (after > 0) return Date.now() + after * 1000;
+  const reset = Number(response.headers.get("x-ratelimit-reset"));
+  return reset > 0 ? reset * 1000 : undefined;
+};
 
 const NAMES: Record<RenownHealthSeries, string> = {
   github: "GitHub",
@@ -104,6 +115,7 @@ export const outsideFetch = async (
     return response;
   const kind = kindOf(response);
   await response.body?.cancel().catch(() => undefined);
+  const retryAt = kind === "busy" ? retryAtOf(response) : undefined;
   throw new OutsideServiceError(
     service,
     kind,
@@ -111,6 +123,7 @@ export const outsideFetch = async (
     kind === "busy"
       ? `${NAMES[service]} is rate limiting`
       : `${NAMES[service]} answered HTTP ${response.status}`,
+    retryAt === undefined ? undefined : { retryAt },
   );
 };
 

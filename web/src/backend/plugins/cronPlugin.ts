@@ -12,7 +12,7 @@ import { Elysia } from "elysia";
 import { players, playerAccounts } from "../../../../db/schema.ts";
 import { buildStaleAttestationDigest, deliverWebhook } from "../attestation.ts";
 import { buildWeeklyDigest } from "../recap.ts";
-import { OutsideServiceError } from "../outside.ts";
+import { runPaced } from "../paced.ts";
 import { fetchCrossRepoPrsCount, fetchPackageDownloads, fetchPrCounts, fetchPrReviewsCount, meritAchievementsToGrant } from "../merit.ts";
 import { aggregateSubstance, fetchRecentCommits } from "../substance.ts";
 import { rollupPlayerFromAccounts } from "../playerAccounts.ts";
@@ -225,7 +225,9 @@ export const cronPlugin = () =>
               or(sql`${playerAccounts.lastMeritSyncAt} IS NULL`, lt(playerAccounts.lastMeritSyncAt, cutoff)),
             )).orderBy(sql`${playerAccounts.lastMeritSyncAt} NULLS FIRST`).limit(20);
           const touched = new Set<string>();
-          for (const a of due) {
+          // Paced: 4 GitHub search calls per account against GitHub's 30 a minute, so 10 s apart
+          // keeps the whole batch under the limit; a rate limit anyway is waited out (runPaced).
+          const paced = await runPaced(due, async (a) => {
             const login = a.login;
             try {
               const [reviews, crossRepo, prCounts, downloads] = await Promise.all([
@@ -241,11 +243,9 @@ export const cronPlugin = () =>
             } catch (e) {
               // Nothing was written, so the account keeps its merit and stays due.
               console.error(`[renown:cron] merit-refresh failed for ${login}`, e);
-              // A rate limit will refuse the rest of this batch too: stop, and
-              // let the next run pick them up.
-              if (e instanceof OutsideServiceError && e.kind === "busy") break;
+              throw e;
             }
-          }
+          }, { spacingMs: 10_000, maxWaitMs: 90_000 });
           for (const pid of touched) {
             const rolled = await rollupPlayerFromAccounts(pid);
             const granted = await grantAchievements(pid, meritAchievementsToGrant({
@@ -255,7 +255,7 @@ export const cronPlugin = () =>
             }));
             if (granted.length > 0) hub.publish("merit", { meritScore: rolled?.meritScore ?? 0, granted });
           }
-          if (due.length > 0) console.log(`[renown:cron] merit-refresh synced ${due.length} github account(s)`);
+          if (due.length > 0) console.log(`[renown:cron] merit-refresh synced ${paced.done}/${due.length} github account(s)${paced.stopped ? " (stopped at a rate limit; the rest stay due)" : ""}`);
         } catch (e) {
           console.error("[renown:cron] merit-refresh batch failed", e);
         }
@@ -284,18 +284,21 @@ export const cronPlugin = () =>
               sql`${playerAccounts.lastMeritSyncAt} >= ${cutoff}`,
             )).orderBy(sql`${playerAccounts.substanceSampleSize} ASC NULLS FIRST`).limit(5);
           const touched = new Set<string>();
-          for (const a of due) {
+          // One GitHub search per account (commit reads use the larger core limit); paced and
+          // rate-limit-aware like the merit refresh.
+          const paced = await runPaced(due, async (a) => {
             try {
               const commits = await fetchRecentCommits(a.attributionQuery!, 30);
-              if (commits.length === 0) continue;
+              if (commits.length === 0) return;
               const { mean, sampleSize } = await aggregateSubstance(commits);
               await gameDb.update(playerAccounts).set({ substanceScore: mean, substanceSampleSize: sampleSize, lastMeritSyncAt: new Date() })
                 .where(and(eq(playerAccounts.playerId, a.playerId), eq(playerAccounts.githubLogin, a.login)));
               touched.add(a.playerId);
             } catch (e) {
               console.error(`[renown:cron] substance-refresh failed for ${a.login}`, e);
+              throw e;
             }
-          }
+          }, { spacingMs: 3_000, maxWaitMs: 90_000 });
           for (const pid of touched) {
             const rolled = await rollupPlayerFromAccounts(pid);
             const granted = await grantAchievements(pid, meritAchievementsToGrant({
@@ -305,7 +308,7 @@ export const cronPlugin = () =>
             }));
             if (granted.length > 0) hub.publish("substance", { mean: rolled?.substanceScore ?? 0, sampleSize: rolled?.substanceSampleSize ?? 0, meritScore: rolled?.meritScore ?? 0, granted });
           }
-          if (due.length > 0) console.log(`[renown:cron] substance-refresh classified ${due.length} github account(s)`);
+          if (due.length > 0) console.log(`[renown:cron] substance-refresh classified ${paced.done}/${due.length} github account(s)${paced.stopped ? " (stopped at a rate limit; the rest stay due)" : ""}`);
         } catch (e) {
           console.error("[renown:cron] substance-refresh batch failed", e);
         }
