@@ -135,7 +135,8 @@ export const RenownRepos = ({ cssPath, directory = EMPTY, origin = "" }: Props) 
               {privateDirectory?.needsGithubAuth && (
                 <p style={{ marginTop: 12 }}>{privateDirectory.reason} <a href="/oauth2/github/authorization" style={{ color: "#c4b5fd", fontWeight: 700 }}>Reconnect GitHub →</a></p>
               )}
-              {!privateLoading && privateDirectory && privateDirectory.repos.length === 0 && !privateDirectory.needsGithubAuth && <p className="muted" style={{ marginTop: 14 }}>{privateQuery ? "No private repositories match this search." : "No private repositories on this page."}</p>}
+              {!privateLoading && privateDirectory && !privateDirectory.needsGithubAuth && privateDirectory.reason && <p className="muted" style={{ marginTop: 14 }}>{privateDirectory.reason}</p>}
+              {!privateLoading && privateDirectory && privateDirectory.repos.length === 0 && !privateDirectory.needsGithubAuth && !privateDirectory.reason && <p className="muted" style={{ marginTop: 14 }}>{privateQuery ? "No private repositories match this search." : "No private repositories on this page."}</p>}
               {!privateLoading && privateDirectory && privateDirectory.repos.length > 0 && <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(285px, 1fr))", gap: 8, marginTop: 12 }}>
                 {privateDirectory.repos.map((repo) => (
                   <a key={repo.key} href={privateProjectHref(repo.key)} style={{ display: "block", padding: "13px 14px", borderRadius: 10, color: "inherit", textDecoration: "none", background: "rgba(255,255,255,.025)", border: "1px solid rgba(255,255,255,.07)" }}>

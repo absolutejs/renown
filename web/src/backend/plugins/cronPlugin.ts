@@ -12,6 +12,7 @@ import { Elysia } from "elysia";
 import { players, playerAccounts } from "../../../../db/schema.ts";
 import { buildStaleAttestationDigest, deliverWebhook } from "../attestation.ts";
 import { buildWeeklyDigest } from "../recap.ts";
+import { OutsideServiceError } from "../outside.ts";
 import { fetchCrossRepoPrsCount, fetchPackageDownloads, fetchPrCounts, fetchPrReviewsCount, meritAchievementsToGrant } from "../merit.ts";
 import { aggregateSubstance, fetchRecentCommits } from "../substance.ts";
 import { rollupPlayerFromAccounts } from "../playerAccounts.ts";
@@ -238,7 +239,11 @@ export const cronPlugin = () =>
               }).where(and(eq(playerAccounts.playerId, a.playerId), eq(playerAccounts.githubLogin, login)));
               touched.add(a.playerId);
             } catch (e) {
+              // Nothing was written, so the account keeps its merit and stays due.
               console.error(`[renown:cron] merit-refresh failed for ${login}`, e);
+              // A rate limit will refuse the rest of this batch too: stop, and
+              // let the next run pick them up.
+              if (e instanceof OutsideServiceError && e.kind === "busy") break;
             }
           }
           for (const pid of touched) {

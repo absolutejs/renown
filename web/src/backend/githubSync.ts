@@ -156,7 +156,7 @@ const runGithubSync = async (login: string, token?: string) => {
   // this github, so re-verifying doesn't double-count); rollupPlayerFromAccounts then SUMS
   // per skill across the player's githubs into players.verified_skill_xp.
   const acctHasSkill = Object.keys((acct?.verifiedSkillXp as Record<string, number> | null) ?? {}).length > 0;
-  const recomputedSkillXp = (attrDelta > 0 || !acctHasSkill) ? await computeVerifiedSkillXp(login, token).catch((): Record<string, number> => ({})) : null;
+  const recomputedSkillXp = (attrDelta > 0 || !acctHasSkill) ? await computeVerifiedSkillXp(login, token).catch((): null => null) : null;   // GitHub failing keeps the stored skills (recorded for renown_github)
   await gameDb.update(players).set({
     avatarSeed: currentAvatar, biggestPetSeed, biggestPetSize,
     petsCount: totalPets, rarestPetScore, rarestPetSeed,

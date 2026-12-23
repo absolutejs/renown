@@ -1,3 +1,4 @@
+import { OutsideServiceError, outsideFetch, outsideJson } from "./outside.ts";
 // Commit substance classifier — the "is this commit real work?" half of merit.
 // Counts a player's recent attributed commits, classifies each by semantic
 // substance (0..1), and writes the mean back to players.substance_score. Mean
@@ -292,42 +293,47 @@ export const fetchRecentCommits = async (
 ): Promise<FetchedCommit[]> => {
   if (!attributionQuery || max <= 0) return [];
   const per_page = Math.min(100, max);
-  try {
-    const searchR = await fetch(`${GH}/search/commits?q=${encodeURIComponent(attributionQuery)}&sort=committer-date&order=desc&per_page=${per_page}`, {
-      headers: ghHeaders(token), signal: AbortSignal.timeout(15_000),
-    });
-    if (!searchR.ok) return [];
-    type SearchItem = { sha?: string; commit?: { message?: string }; repository?: { full_name?: string } };
-    const searchJ = (await searchR.json()) as { items?: SearchItem[] };
-    const items = (searchJ.items ?? []).slice(0, max);
-    // Per-SHA fetch for stats (additions/deletions aren't in the search result).
-    // Concurrency-limited: 5 in flight so we don't burn rate-limit budget too
-    // fast. Failed individual fetches are dropped (rather than fabricated).
-    const results: FetchedCommit[] = [];
-    const queue = items.slice();
-    const worker = async () => {
-      while (queue.length > 0) {
-        const it = queue.shift();
-        if (!it?.sha || !it.repository?.full_name) continue;
-        try {
-          const r = await fetch(`${GH}/repos/${it.repository.full_name}/commits/${it.sha}`, {
-            headers: ghHeaders(token), signal: AbortSignal.timeout(15_000),
-          });
-          if (!r.ok) continue;
-          const j = (await r.json()) as { stats?: { additions?: number; deletions?: number }; commit?: { message?: string } };
-          results.push({
-            sha: it.sha,
-            repo: it.repository.full_name,
-            message: j.commit?.message ?? it.commit?.message ?? "",
-            additions: j.stats?.additions ?? 0,
-            deletions: j.stats?.deletions ?? 0,
-          });
-        } catch { /* drop */ }
+  // GitHub failing (rate limit, outage) throws an OutsideServiceError rather than answering
+  // with a short sample: a mean over 2 commits would overwrite one over 30.
+  let stopped: OutsideServiceError | undefined;
+  const searchR = await outsideFetch("github", "commit-search", `${GH}/search/commits?q=${encodeURIComponent(attributionQuery)}&sort=committer-date&order=desc&per_page=${per_page}`, {
+    headers: ghHeaders(token), signal: AbortSignal.timeout(15_000), expected: [422],
+  });
+  if (searchR.status === 422) return [];
+  type SearchItem = { sha?: string; commit?: { message?: string }; repository?: { full_name?: string } };
+  const searchJ = await outsideJson<{ items?: SearchItem[] }>("github", "commit-search", searchR);
+  const items = (searchJ.items ?? []).slice(0, max);
+  // Per-SHA fetch for stats (additions/deletions aren't in the search result).
+  // Concurrency-limited: 5 in flight so we don't burn rate-limit budget too
+  // fast. Commits GitHub no longer has are dropped (rather than fabricated).
+  const results: FetchedCommit[] = [];
+  const queue = items.slice();
+  const worker = async () => {
+    while (queue.length > 0) {
+      const it = queue.shift();
+      if (!it?.sha || !it.repository?.full_name) continue;
+      try {
+        const r = await outsideFetch("github", "commit", `${GH}/repos/${it.repository.full_name}/commits/${it.sha}`, {
+          headers: ghHeaders(token), signal: AbortSignal.timeout(15_000), expected: [404, 409, 422],
+        });
+        if (!r.ok) continue;
+        const j = (await r.json()) as { stats?: { additions?: number; deletions?: number }; commit?: { message?: string } };
+        results.push({
+          sha: it.sha,
+          repo: it.repository.full_name,
+          message: j.commit?.message ?? it.commit?.message ?? "",
+          additions: j.stats?.additions ?? 0,
+          deletions: j.stats?.deletions ?? 0,
+        });
+      } catch (error) {
+        if (error instanceof OutsideServiceError) { stopped ??= error; queue.length = 0; }
+        // anything else: drop this commit
       }
-    };
-    await Promise.all([worker(), worker(), worker(), worker(), worker()]);
-    return results;
-  } catch { return []; }
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker(), worker()]);
+  if (stopped) throw stopped;
+  return results;
 };
 
 // ---------------------------------------------------------------------------

@@ -1,3 +1,4 @@
+import { githubUserFromToken } from "../outside.ts";
 import type {
   LinkedProviderBinding,
   LinkedProviderBindingStore,
@@ -99,12 +100,10 @@ export const bootstrapGithubRepoGrantFromSession = async ({
   grantStore,
   ownerRef,
 }: BootstrapGithubRepoGrantInput) => {
-  const response = await fetch("https://api.github.com/user", {
-    headers: { accept: "application/vnd.github+json", authorization: `Bearer ${accessToken}`, "user-agent": "renown" },
-    signal: AbortSignal.timeout(15_000),
-  }).catch(() => null);
-  if (!response?.ok) return false;
-  const identity = await response.json() as { id?: string | number; login?: string };
+  // Recorded for renown_github: GitHub failing here leaves the grant for the next sign-in.
+  const found = await githubUserFromToken(accessToken);
+  if ("error" in found) return false;
+  const { response, user: identity } = found;
   if (!identity.login || !allowedLogins.some((login) => login.toLowerCase() === identity.login!.toLowerCase())) return false;
   const grantedScopes = parseGrantedScopes(response.headers.get("x-oauth-scopes") ?? "");
   if (!grantedScopes.includes(GITHUB_PRIVATE_REPO_SCOPE)) return false;

@@ -14,6 +14,7 @@ import { rollupPlayerFromAccounts } from "../playerAccounts.ts";
 import { advanceAllTimeVerifiedScore } from "../allTimeScore.ts";
 import { authIdentities, users } from "../../../db/schema.ts";
 import { applyAttestation, buildStaleAttestationDigest } from "../attestation.ts";
+import { githubUserFromToken, OutsideServiceError } from "../outside.ts";
 import { fetchCrossRepoPrsCount, fetchPackageDownloads, fetchPrCounts, fetchPrReviewsCount, MERIT, meritAchievementsToGrant } from "../merit.ts";
 import { loadProfile } from "../profile.ts";
 import { confirmProjectPublic, loadProject, loadTopProjects, normalizeProjectSort, normalizeProjectWindow } from "../project.ts";
@@ -318,9 +319,9 @@ export const apiPlugin = ({ accessTokenStore }: ApiDeps) => {
     .post("/cli/link", async ({ body }) => {
       const { playerId, token } = body as { playerId?: string; token?: string };
       if (!playerId || !token) return { error: "playerId + token required" };
-      const r = await fetch("https://api.github.com/user", { headers: { authorization: `Bearer ${token}`, "user-agent": "renown", accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(10000) }).catch(() => null);
-      if (!r?.ok) return { error: "invalid or expired github token" };
-      const gh = await r.json() as { login?: string; id?: number };
+      const r = await githubUserFromToken(token);
+      if ("error" in r) return { error: r.error };
+      const gh = r.user;
       const login = gh.login;
       if (!login) return { error: "could not read github login" };
       const subject = gh.id != null ? String(gh.id) : login;   // github numeric id (matches web OAuth); fallback to login
@@ -394,9 +395,9 @@ export const apiPlugin = ({ accessTokenStore }: ApiDeps) => {
       if (!token || !name) return { error: "token + name required" };
       const def = QUIRKS[name];
       if (!def) return { error: `unknown quirk "${name}". Known: ${Object.keys(QUIRKS).join(", ")}` };
-      const r = await fetch("https://api.github.com/user", { headers: { authorization: `Bearer ${token}`, "user-agent": "renown", accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(10000) }).catch(() => null);
-      if (!r?.ok) return { error: "invalid or expired github token" };
-      const login = (await r.json() as { login?: string }).login;
+      const r = await githubUserFromToken(token);
+      if ("error" in r) return { error: r.error };
+      const login = r.user.login;
       if (!login) return { error: "could not read github login" };
       const inc = Math.max(1, Math.min(200, Number(b.count ?? 1)));
       // Atomic increment of the jsonb path. coalesce handles the first-bump case
@@ -426,9 +427,9 @@ export const apiPlugin = ({ accessTokenStore }: ApiDeps) => {
       const b = (body ?? {}) as { token?: string; count?: number };
       const token = String(b.token ?? "");
       if (!token) return { error: "token required" };
-      const r = await fetch("https://api.github.com/user", { headers: { authorization: `Bearer ${token}`, "user-agent": "renown", accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(10000) }).catch(() => null);
-      if (!r?.ok) return { error: "invalid or expired github token" };
-      const login = (await r.json() as { login?: string }).login;
+      const r = await githubUserFromToken(token);
+      if ("error" in r) return { error: r.error };
+      const login = r.user.login;
       if (!login) return { error: "could not read github login" };
       const inc = Math.max(1, Math.min(1000, Number(b.count ?? 1)));
       const target = await resolvePlayerByGithubLogin(login);
@@ -457,9 +458,9 @@ export const apiPlugin = ({ accessTokenStore }: ApiDeps) => {
     .post("/cli/pets", async ({ body }) => {
       const token = String((body as { token?: string } | undefined)?.token ?? "");
       if (!token) return { error: "token required" };
-      const r = await fetch("https://api.github.com/user", { headers: { authorization: `Bearer ${token}`, "user-agent": "renown", accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(10000) }).catch(() => null);
-      if (!r?.ok) return { error: "invalid or expired github token" };
-      const login = (await r.json() as { login?: string }).login;
+      const r = await githubUserFromToken(token);
+      if ("error" in r) return { error: r.error };
+      const login = r.user.login;
       if (!login) return { error: "could not read github login" };
       const row = await resolvePlayerByGithubLogin(login);   // resolves across all the user's linked githubs
       if (!row) return { error: "player not found — link first via `renown link`" };
@@ -478,9 +479,9 @@ export const apiPlugin = ({ accessTokenStore }: ApiDeps) => {
       const seed = String(b.seed ?? "");
       if (!token) return { error: "token required" };
       if (!seed) return { error: "seed required" };
-      const r = await fetch("https://api.github.com/user", { headers: { authorization: `Bearer ${token}`, "user-agent": "renown", accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(10000) }).catch(() => null);
-      if (!r?.ok) return { error: "invalid or expired github token" };
-      const login = (await r.json() as { login?: string }).login;
+      const r = await githubUserFromToken(token);
+      if ("error" in r) return { error: r.error };
+      const login = r.user.login;
       if (!login) return { error: "could not read github login" };
       const row = await resolvePlayerByGithubLogin(login);
       if (!row) return { error: "player not found — link first via `renown link`" };
@@ -499,19 +500,25 @@ export const apiPlugin = ({ accessTokenStore }: ApiDeps) => {
       const b = (body ?? {}) as { token?: string };
       const token = String(b.token ?? "");
       if (!token) return { error: "token required" };
-      const r = await fetch("https://api.github.com/user", { headers: { authorization: `Bearer ${token}`, "user-agent": "renown", accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(10000) }).catch(() => null);
-      if (!r?.ok) return { error: "invalid or expired github token" };
-      const login = (await r.json() as { login?: string }).login;
+      const r = await githubUserFromToken(token);
+      if ("error" in r) return { error: r.error };
+      const login = r.user.login;
       if (!login) return { error: "could not read github login" };
-      // Fetch all signals in parallel — they hit separate hosts so no rate-limit
-      // collision. Failure of any single signal returns 0 from its fetcher
-      // (error-safe), so a partial outage just temporarily zeroes one component.
-      const [reviews, crossRepo, prCounts, downloads] = await Promise.all([
-        fetchPrReviewsCount(login, token),
-        fetchCrossRepoPrsCount(login, token),
-        fetchPrCounts(login, token),
-        fetchPackageDownloads(login),
-      ]);
+      // Fetch all signals in parallel. If GitHub or npm can't answer, nothing
+      // is written: the stored merit stays rather than dropping to zero.
+      let signals: [number, number, { authored: number; merged: number }, number];
+      try {
+        signals = await Promise.all([
+          fetchPrReviewsCount(login, token),
+          fetchCrossRepoPrsCount(login, token),
+          fetchPrCounts(login, token),
+          fetchPackageDownloads(login),
+        ]);
+      } catch (error) {
+        if (!(error instanceof OutsideServiceError)) throw error;
+        return { error: `${error.message}; your merit wasn't changed. Try again in a few minutes.` };
+      }
+      const [reviews, crossRepo, prCounts, downloads] = signals;
       // Read current substance_score before recomputing so we don't zero it out
       // on every merit refresh (substance is owned by a separate, slower path —
       // the commit ingestion cron).
@@ -546,9 +553,9 @@ export const apiPlugin = ({ accessTokenStore }: ApiDeps) => {
       const token = String(b.token ?? "");
       if (!token) return { error: "token required" };
       const limit = Math.max(5, Math.min(50, Number(b.limit ?? 30)));
-      const r = await fetch("https://api.github.com/user", { headers: { authorization: `Bearer ${token}`, "user-agent": "renown", accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(10000) }).catch(() => null);
-      if (!r?.ok) return { error: "invalid or expired github token" };
-      const login = (await r.json() as { login?: string }).login;
+      const r = await githubUserFromToken(token);
+      if ("error" in r) return { error: r.error };
+      const login = r.user.login;
       if (!login) return { error: "could not read github login" };
       const row = await resolvePlayerByGithubLogin(login);
       if (!row) return { error: "player not found — link first via /api/cli/link" };
@@ -557,7 +564,12 @@ export const apiPlugin = ({ accessTokenStore }: ApiDeps) => {
       const acct = (await gameDb.select().from(playerAccounts).where(and(eq(playerAccounts.playerId, row.id), sql`lower(${playerAccounts.githubLogin}) = ${login.toLowerCase()}`)).limit(1))[0];
       const attrQuery = acct?.attributionQuery ?? row.attributionQuery;
       if (!attrQuery) return { error: "no attribution query set — run /api/cli/link first, or set one explicitly" };
-      const commits = await fetchRecentCommits(attrQuery, limit, token);
+      let commits: Awaited<ReturnType<typeof fetchRecentCommits>>;
+      try { commits = await fetchRecentCommits(attrQuery, limit, token); }
+      catch (error) {
+        if (!(error instanceof OutsideServiceError)) throw error;
+        return { error: `${error.message}; your substance score wasn't changed. Try again in a few minutes.` };
+      }
       if (commits.length === 0) return { ok: true, login, substanceScore: row.substanceScore, sampleSize: row.substanceSampleSize, note: "no attributed commits found in the window" };
       const { mean, sampleSize, detail } = await aggregateSubstance(commits);
       await gameDb.update(playerAccounts).set({ substanceScore: mean, substanceSampleSize: sampleSize, lastMeritSyncAt: new Date() })
@@ -674,9 +686,9 @@ export const apiPlugin = ({ accessTokenStore }: ApiDeps) => {
       const token = String(b.token ?? "");
       if (!token) return { error: "token required" };
       // Auth: read the login the token belongs to from GitHub. Same pattern as /cli/link.
-      const r = await fetch("https://api.github.com/user", { headers: { authorization: `Bearer ${token}`, "user-agent": "renown", accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(10000) }).catch(() => null);
-      if (!r?.ok) return { error: "invalid or expired github token" };
-      const login = (await r.json() as { login?: string }).login;
+      const r = await githubUserFromToken(token);
+      if ("error" in r) return { error: r.error };
+      const login = r.user.login;
       if (!login) return { error: "could not read github login" };
       const result = await applyAttestation(login,
         !b.provider

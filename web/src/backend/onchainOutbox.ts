@@ -1,3 +1,5 @@
+import { recordOutsideResponse } from "./outside.ts";
+import { recordRenownProblem } from "./outsideHealthLog.ts";
 import { and, asc, eq, lte, sql } from "drizzle-orm";
 import { onchainTransferOutbox, petChainTokens } from "../../../db/schema.ts";
 import { gameDb } from "./sync.ts";
@@ -22,8 +24,13 @@ export const processOnchainTransferOutbox = async (limit = 20) => {
       toUserId: row.outbox.toPlayerId, reason: row.outbox.reason, settlementRef: row.outbox.settlementRef,
     });
     try {
-      const response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json", "idempotency-key": row.outbox.id, "x-renown-signature": signature(payload) }, body: payload, signal: AbortSignal.timeout(15_000) });
+      let thrown: unknown;
+      const response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json", "idempotency-key": row.outbox.id, "x-renown-signature": signature(payload) }, body: payload, signal: AbortSignal.timeout(15_000) })
+        .catch((error: unknown) => { thrown = error; return null; });
+      recordOutsideResponse("onchain", "anchor", response, thrown);   // for renown_onchain
+      if (!response) throw thrown;
       const result = await response.json().catch(() => null) as { chainRef?: string; error?: string } | null;
+      if (response.ok && !result?.chainRef) recordRenownProblem("onchain", "anchor", "protocol");
       if (!response.ok || !result?.chainRef) throw new Error(result?.error ?? `adapter returned HTTP ${response.status}`);
       await gameDb.execute(sql`select complete_onchain_anchor(${row.outbox.id},${result.chainRef})`); anchored++;
     } catch (error) {
