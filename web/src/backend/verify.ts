@@ -8,6 +8,8 @@
 // Identity is the other half: a login is only trusted once OAuth proves the player owns it
 // (players.github_verified). Verification + ownership together = an authentic leaderboard.
 
+import { recordOutsideResponse } from "./outside.ts";
+
 const GH = "https://api.github.com";
 const DAY = 86400000;
 
@@ -44,7 +46,9 @@ export const verifyGithubResult = async (login: string, token = process.env.GITH
   const headers = headersFor(token);
   let failure: GithubFailure | null = null;
   const get = async <T>(path: string): Promise<T | null> => {
-    const r = await fetch(`${GH}${path}`, { headers, signal: AbortSignal.timeout(10000) }).catch(() => null);
+    let thrown: unknown;
+    const r = await fetch(`${GH}${path}`, { headers, signal: AbortSignal.timeout(10000) }).catch((error: unknown) => { thrown = error; return null; });
+    recordOutsideResponse("github", "profile", r, thrown, [404]);   // an unknown login is GitHub answering
     if (r?.ok) return await r.json().catch(() => null) as T | null;
     failure ??= failureFor(r);
     return null;

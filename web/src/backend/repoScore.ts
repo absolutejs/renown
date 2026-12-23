@@ -1,3 +1,4 @@
+import { outsideFetch, outsideJson } from "./outside.ts";
 // Server-side per-repo scoring from the GitHub API — the path that lets CI populate a repo's
 // /project leaderboard without a local checkout. It reuses the EXACT craft formula from
 // core/craftScore.ts (substance × craft × project-importance), just fed GitHub commit data
@@ -27,28 +28,38 @@ export type RepoScore = { commits: number; lines: number; xp: number; stars: num
 const REPO_META_TTL_MS = 5 * 60 * 1000;
 const repoMetaCache = new Map<string, { value: RepoImportance; expiresAt: number }>();
 
-export const fetchRepoImportance = async (owner: string, repo: string, token = process.env.GITHUB_TOKEN): Promise<RepoImportance | null> => {
+/** A repository's importance, null when GitHub says it doesn't exist or can't be seen (404,
+ *  403, 451). GitHub failing (rate limit, outage) throws an OutsideServiceError, recorded for
+ *  renown_github; use this where scoring without importance would understate someone. */
+export const repoImportance = async (owner: string, repo: string, token = process.env.GITHUB_TOKEN): Promise<RepoImportance | null> => {
   const key = `${owner}/${repo}`.toLowerCase();
   const cached = repoMetaCache.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
-  try {
-    const r = await fetch(`${GH}/repos/${owner}/${repo}`, { headers: headers(token), signal: AbortSignal.timeout(15_000) });
-    if (!r.ok) return null;
-    const j = (await r.json()) as { stargazers_count?: number; private?: boolean; fork?: boolean; license?: { key?: string } | null; owner?: { login?: string } };
-    if (typeof j.private !== "boolean") return null;
-    const priv = j.private;
-    const value = { stars: j.stargazers_count ?? 0, oss: !priv && !!j.license?.key, owner: j.owner?.login ?? owner, private: priv, fork: !!j.fork };
-    repoMetaCache.set(key, { value, expiresAt: Date.now() + REPO_META_TTL_MS });
-    return value;
-  } catch { return null; }
+  const r = await outsideFetch("github", "repo", `${GH}/repos/${owner}/${repo}`, { headers: headers(token), signal: AbortSignal.timeout(15_000), expected: [403, 404, 451] });
+  if (!r.ok) {
+    await r.body?.cancel();
+    return null;
+  }
+  const j = await outsideJson<{ stargazers_count?: number; private?: boolean; fork?: boolean; license?: { key?: string } | null; owner?: { login?: string } }>("github", "repo", r);
+  if (typeof j.private !== "boolean") return null;
+  const priv = j.private;
+  const value = { stars: j.stargazers_count ?? 0, oss: !priv && !!j.license?.key, owner: j.owner?.login ?? owner, private: priv, fork: !!j.fork };
+  repoMetaCache.set(key, { value, expiresAt: Date.now() + REPO_META_TTL_MS });
+  return value;
 };
+
+/** Fail-closed form: any failure is null, which callers treat as "not confirmed public"
+ *  (hidden, never published). GitHub failing is still recorded for renown_github. */
+export const fetchRepoImportance = (owner: string, repo: string, token = process.env.GITHUB_TOKEN): Promise<RepoImportance | null> =>
+  repoImportance(owner, repo, token).catch(() => null);
 
 // Most-recent commit SHAs by (login) in the repo (merges excluded), via the CORE commits API —
 // NOT search/commits, whose 30-req/min budget is far scarcer. `fetchN` (≤100) sets how many we
 // list for the count floor; we score only the first `sample` of them.
 const fetchAuthorShas = async (owner: string, repo: string, login: string, fetchN: number, token?: string): Promise<string[]> => {
   try {
-    const r = await fetch(`${GH}/repos/${owner}/${repo}/commits?author=${encodeURIComponent(login)}&per_page=${Math.min(100, fetchN)}`, { headers: headers(token), signal: AbortSignal.timeout(15_000) });
+    // Writes from these scores are monotonic (greatest()), so a short answer can't lower anyone.
+    const r = await outsideFetch("github", "commits", `${GH}/repos/${owner}/${repo}/commits?author=${encodeURIComponent(login)}&per_page=${Math.min(100, fetchN)}`, { headers: headers(token), signal: AbortSignal.timeout(15_000), expected: [404, 409] });
     if (!r.ok) return [];
     const j = (await r.json()) as Array<{ sha?: string; parents?: unknown[] }>;
     return j.filter((c) => (c.parents?.length ?? 0) < 2).map((c) => c.sha).filter((s): s is string => !!s);
@@ -58,7 +69,7 @@ const fetchAuthorShas = async (owner: string, repo: string, login: string, fetch
 // Per-commit detail: subject + per-file {path, additions} for the substance formula.
 const fetchCommitFiles = async (owner: string, repo: string, sha: string, token?: string): Promise<{ subject: string; files: { path: string; additions: number }[] } | null> => {
   try {
-    const r = await fetch(`${GH}/repos/${owner}/${repo}/commits/${sha}`, { headers: headers(token), signal: AbortSignal.timeout(15_000) });
+    const r = await outsideFetch("github", "commit", `${GH}/repos/${owner}/${repo}/commits/${sha}`, { headers: headers(token), signal: AbortSignal.timeout(15_000), expected: [404, 409, 422] });
     if (!r.ok) return null;
     const j = (await r.json()) as { commit?: { message?: string }; files?: Array<{ filename?: string; additions?: number }> };
     const files = (j.files ?? []).map((f) => ({ path: f.filename ?? "", additions: f.additions ?? 0 })).filter((f) => f.path);

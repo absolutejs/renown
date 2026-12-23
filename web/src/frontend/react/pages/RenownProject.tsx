@@ -201,7 +201,7 @@ const readPrivateProjectSelection = () => {
 const PrivateProjectApp = ({ origin }: { origin: string }) => {
   const [selection, setSelection] = useState({ key: "", owner: "", repo: "", sort: "xp" as ProjectForUI["sort"] });
   const [project, setProject] = useState<ProjectForUI | null>(null);
-  const [state, setState] = useState<"loading" | "denied">("loading");
+  const [state, setState] = useState<"loading" | "denied" | "github">("loading");
   useEffect(() => {
     const update = () => setSelection(readPrivateProjectSelection());
     update();
@@ -217,11 +217,11 @@ const PrivateProjectApp = ({ origin }: { origin: string }) => {
       method: "POST", cache: "no-store", signal: controller.signal,
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ owner: selection.owner, repo: selection.repo, sort: selection.sort }),
-    }).then(async (response) => response.ok ? response.json() as Promise<{ project?: ProjectForUI }> : null)
+    }).then(async (response) => response.ok ? response.json() as Promise<{ project?: ProjectForUI; error?: string }> : null)
       .then((result) => {
         if (result?.project) {
           setProject(result.project);
-        } else setState("denied");
+        } else setState(result?.error === "github_unavailable" ? "github" : "denied");
       }).catch((error: unknown) => { if ((error as { name?: string }).name !== "AbortError") setState("denied"); });
     return () => controller.abort();
   }, [selection]);
@@ -230,6 +230,7 @@ const PrivateProjectApp = ({ origin }: { origin: string }) => {
     <SiteHeader back={{ href: "/repos", label: "Back to repositories" }} />
     <section className="card" style={{ textAlign: "center" }}>
       {state === "loading" ? <><h1>Loading private leaderboard…</h1><p className="muted">Checking your linked GitHub access and fetching this repository live.</p></>
+        : state === "github" ? <><h1>GitHub isn't answering</h1><p className="muted">Renown couldn't reach GitHub to open this repository; try again in a few minutes.</p></>
         : <><h1>Private repository unavailable</h1><p className="muted">Renown could not open this repository with any currently linked GitHub account.</p><p style={{ marginTop: 14 }}><a href="/oauth2/github/authorization" style={{ color: "#c4b5fd", fontWeight: 700 }}>Reconnect GitHub access →</a></p></>}
     </section>
   </main>;

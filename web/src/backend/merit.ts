@@ -1,7 +1,10 @@
 // Merit signals — the "real, meritorious dev work" half of renown's pitch. Each
 // signal is observably hard to game (someone outside your control had to invite
 // the review, accept the PR, install the package). All fetchers are single-call,
-// soft-capped, error-safe. None throw — failure returns the last known value 0.
+// soft-capped. When GitHub or npm can't answer (rate limit, outage, timeout)
+// they throw an OutsideServiceError instead of answering 0, so callers keep the
+// stored value: a zero saved during an outage would erase someone's score.
+// A search GitHub rejects as about an unknown login (422) is an honest 0.
 //
 // Roll-up policy: merit_score = sum of normalized sub-scores * weight, then floor.
 // Weighting is deliberate: cross-repo PRs > reviews given > package downloads >
@@ -12,6 +15,8 @@
 // Adding a new merit dimension = drop a MeritDef in MERIT + add a fetcher here +
 // a column on the players row + a clause in computeMeritScore. The achievement
 // ladder rows derive automatically.
+
+import { outsideFetch, outsideJson } from "./outside.ts";
 
 const GH = "https://api.github.com";
 const NPM_REGISTRY = "https://registry.npmjs.org";
@@ -25,21 +30,26 @@ const ghHeaders = (token?: string): Record<string, string> => ({
   ...(token ? { authorization: `Bearer ${token}` } : {}),
 });
 
+/** total_count of a GitHub issue search, recorded for renown_github. */
+const searchCount = async (q: string, token?: string) => {
+  const response = await outsideFetch("github", "search", `${GH}/search/issues?q=${encodeURIComponent(q)}&per_page=1`, {
+    headers: ghHeaders(token), signal: AbortSignal.timeout(15_000), expected: [422],
+  });
+  if (response.status === 422) {
+    await response.body?.cancel();
+    return 0;
+  }
+  const j = await outsideJson<{ total_count?: number }>("github", "search", response);
+  return Math.min(j.total_count ?? 0, SOFT_CAP);
+};
+
 // --- Signal 1: PR reviews given ---------------------------------------------
 // `/search/issues?q=reviewed-by:LOGIN+type:pr` returns total_count of PRs where
 // you appear in the reviewers list. Hard to fake at volume — you have to actually
 // be added as a reviewer (or self-review, which most repos forbid).
 export const fetchPrReviewsCount = async (login: string, token = process.env.GITHUB_TOKEN): Promise<number> => {
   if (!login) return 0;
-  const q = `reviewed-by:${login} type:pr`;
-  try {
-    const r = await fetch(`${GH}/search/issues?q=${encodeURIComponent(q)}&per_page=1`, {
-      headers: ghHeaders(token), signal: AbortSignal.timeout(15_000),
-    });
-    if (!r.ok) return 0;
-    const j = (await r.json()) as { total_count?: number };
-    return Math.min(j.total_count ?? 0, SOFT_CAP);
-  } catch { return 0; }
+  return searchCount(`reviewed-by:${login} type:pr`, token);
 };
 
 // --- Signal 2: Cross-repo merged PRs ----------------------------------------
@@ -50,15 +60,7 @@ export const fetchPrReviewsCount = async (login: string, token = process.env.GIT
 // still a valid signal.
 export const fetchCrossRepoPrsCount = async (login: string, token = process.env.GITHUB_TOKEN): Promise<number> => {
   if (!login) return 0;
-  const q = `author:${login} type:pr is:merged -user:${login}`;
-  try {
-    const r = await fetch(`${GH}/search/issues?q=${encodeURIComponent(q)}&per_page=1`, {
-      headers: ghHeaders(token), signal: AbortSignal.timeout(15_000),
-    });
-    if (!r.ok) return 0;
-    const j = (await r.json()) as { total_count?: number };
-    return Math.min(j.total_count ?? 0, SOFT_CAP);
-  } catch { return 0; }
+  return searchCount(`author:${login} type:pr is:merged -user:${login}`, token);
 };
 
 // --- Signal 3: PR authored/merged counts (for merge ratio) ------------------
@@ -67,20 +69,11 @@ export const fetchCrossRepoPrsCount = async (login: string, token = process.env.
 // as a quality multiplier on the score contribution (low ratio = spammy).
 export const fetchPrCounts = async (login: string, token = process.env.GITHUB_TOKEN): Promise<{ authored: number; merged: number }> => {
   if (!login) return { authored: 0, merged: 0 };
-  const authoredQ = `author:${login} type:pr`;
-  const mergedQ = `author:${login} type:pr is:merged`;
-  try {
-    const [authoredR, mergedR] = await Promise.all([
-      fetch(`${GH}/search/issues?q=${encodeURIComponent(authoredQ)}&per_page=1`, { headers: ghHeaders(token), signal: AbortSignal.timeout(15_000) }),
-      fetch(`${GH}/search/issues?q=${encodeURIComponent(mergedQ)}&per_page=1`, { headers: ghHeaders(token), signal: AbortSignal.timeout(15_000) }),
-    ]);
-    const authoredJ = authoredR.ok ? (await authoredR.json()) as { total_count?: number } : { total_count: 0 };
-    const mergedJ = mergedR.ok ? (await mergedR.json()) as { total_count?: number } : { total_count: 0 };
-    return {
-      authored: Math.min(authoredJ.total_count ?? 0, SOFT_CAP),
-      merged: Math.min(mergedJ.total_count ?? 0, SOFT_CAP),
-    };
-  } catch { return { authored: 0, merged: 0 }; }
+  const [authored, merged] = await Promise.all([
+    searchCount(`author:${login} type:pr`, token),
+    searchCount(`author:${login} type:pr is:merged`, token),
+  ]);
+  return { authored, merged };
 };
 
 // --- Signal 4: Package downloads (npm) --------------------------------------
@@ -90,49 +83,49 @@ export const fetchPrCounts = async (login: string, token = process.env.GITHUB_TO
 // but slot in here when added (sum across all registries).
 export const fetchPackageDownloads = async (login: string): Promise<number> => {
   if (!login) return 0;
-  try {
-    // search for packages where this login is a maintainer; npmjs search caps
-    // at 250/page so for the rare prolific maintainer we'd page, but v1 caps
-    // at one page (the bulk-downloads endpoint also caps at 128 packages).
-    const searchR = await fetch(`${NPM_REGISTRY}/-/v1/search?text=maintainer:${encodeURIComponent(login)}&size=100`, {
-      signal: AbortSignal.timeout(15_000),
+  // search for packages where this login is a maintainer; npmjs search caps
+  // at 250/page so for the rare prolific maintainer we'd page, but v1 caps
+  // at one page (the bulk-downloads endpoint also caps at 128 packages).
+  const searchR = await outsideFetch("npm", "search", `${NPM_REGISTRY}/-/v1/search?text=maintainer:${encodeURIComponent(login)}&size=100`, {
+    signal: AbortSignal.timeout(15_000),
+  });
+  const searchJ = await outsideJson<{ objects?: { package?: { name?: string } }[] }>("npm", "search", searchR);
+  const names = (searchJ.objects ?? [])
+    .map((o) => o.package?.name)
+    .filter((n): n is string => !!n)
+    .slice(0, 100); // bulk endpoint cap is 128 — leave headroom
+  if (names.length === 0) return 0;
+  // npm's bulk endpoint rejects scoped packages ("@org/name"), so split + handle
+  // separately: unscoped get one bulk call, scoped get per-package calls in
+  // parallel (cheap; capped at 100 by the search above so worst case is ~100
+  // tiny GETs to api.npmjs.org).
+  const scoped = names.filter((n) => n.startsWith("@"));
+  const unscoped = names.filter((n) => !n.startsWith("@"));
+  let total = 0;
+  if (unscoped.length > 0) {
+    // A 404 means none of these packages has download data yet.
+    const bulkR = await outsideFetch("npm", "downloads", `${NPM_DOWNLOADS}/point/last-month/${unscoped.join(",")}`, {
+      signal: AbortSignal.timeout(15_000), expected: [404],
     });
-    if (!searchR.ok) return 0;
-    const searchJ = (await searchR.json()) as { objects?: { package?: { name?: string } }[] };
-    const names = (searchJ.objects ?? [])
-      .map((o) => o.package?.name)
-      .filter((n): n is string => !!n)
-      .slice(0, 100); // bulk endpoint cap is 128 — leave headroom
-    if (names.length === 0) return 0;
-    // npm's bulk endpoint rejects scoped packages ("@org/name"), so split + handle
-    // separately: unscoped get one bulk call, scoped get per-package calls in
-    // parallel (cheap; capped at 100 by the search above so worst case is ~100
-    // tiny GETs to api.npmjs.org).
-    const scoped = names.filter((n) => n.startsWith("@"));
-    const unscoped = names.filter((n) => !n.startsWith("@"));
-    let total = 0;
-    if (unscoped.length > 0) {
-      const bulkR = await fetch(`${NPM_DOWNLOADS}/point/last-month/${unscoped.join(",")}`, {
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (bulkR.ok) {
-        const bulkJ = (await bulkR.json()) as Record<string, { downloads?: number } | null>;
-        for (const v of Object.values(bulkJ)) if (v && typeof v.downloads === "number") total += v.downloads;
+    if (bulkR.status === 404) await bulkR.body?.cancel();
+    else {
+      const bulkJ = await outsideJson<Record<string, { downloads?: number } | null>>("npm", "downloads", bulkR);
+      for (const v of Object.values(bulkJ)) if (v && typeof v.downloads === "number") total += v.downloads;
+    }
+  }
+  if (scoped.length > 0) {
+    const results = await Promise.all(scoped.map(async (n) => {
+      const r = await outsideFetch("npm", "downloads", `${NPM_DOWNLOADS}/point/last-month/${n}`, { signal: AbortSignal.timeout(10_000), expected: [404] });
+      if (r.status === 404) {
+        await r.body?.cancel();
+        return 0;
       }
-    }
-    if (scoped.length > 0) {
-      const results = await Promise.all(scoped.map(async (n) => {
-        try {
-          const r = await fetch(`${NPM_DOWNLOADS}/point/last-month/${n}`, { signal: AbortSignal.timeout(10_000) });
-          if (!r.ok) return 0;
-          const j = (await r.json()) as { downloads?: number };
-          return typeof j.downloads === "number" ? j.downloads : 0;
-        } catch { return 0; }
-      }));
-      for (const v of results) total += v;
-    }
-    return Math.min(total, Number.MAX_SAFE_INTEGER);
-  } catch { return 0; }
+      const j = await outsideJson<{ downloads?: number }>("npm", "downloads", r);
+      return typeof j.downloads === "number" ? j.downloads : 0;
+    }));
+    for (const v of results) total += v;
+  }
+  return Math.min(total, Number.MAX_SAFE_INTEGER);
 };
 
 // --- Merit ladder registry --------------------------------------------------

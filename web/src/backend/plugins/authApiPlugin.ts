@@ -36,6 +36,7 @@ import { addCollectorBookSlot, createCollectorBook, deleteCollectorBook, deleteC
 import { acceptMarketTrade, buyMarketListing, cancelMarketAuction, cancelMarketBuyOrder, cancelMarketListing, cancelMarketTrade, createMarketAuction, createMarketBuyOrder, createMarketListing, createMarketTrade, declineMarketTrade, fillMarketBuyOrder, loadCollectorTradePets, loadMarketPetTemplate, loadMarketTrades, loadWallet, placeMarketBid } from "../marketplace.ts";
 import { deleteSubjectWatch, loadSubjectWatch, saveSubjectWatch } from "../petExchange.ts";
 import { bootstrapGithubRepoGrantFromSession, loadPrivateReposFromGithubGrants } from "../auth/githubRepoGrants.ts";
+import { OutsideServiceError } from "../outside.ts";
 import { loadPrivateProject } from "../privateProject.ts";
 import { acknowledgeVisit, loadVisitRecap, refreshPlayerGithubAccounts } from "../visitRecap.ts";
 import { normalizeProjectSort } from "../project.ts";
@@ -281,14 +282,20 @@ export const authApiPlugin = ({ authSessionStore, bindingStore, credentialResolv
       const identities = await listDBAuthIdentitiesByUser({ db, userSub: user.sub });
       const allowedLogins = identities.filter((identity) => identity.auth_provider === "github")
         .map((identity) => githubIdentityLogin(identity) ?? "").filter(Boolean);
-      const project = await loadPrivateProject({
-        allowedLogins,
-        credentialResolver,
-        owner: body.owner,
-        ownerRef: user.sub,
-        repo: body.repo,
-        sort: normalizeProjectSort(body.sort),
-      });
+      let project: Awaited<ReturnType<typeof loadPrivateProject>>;
+      try {
+        project = await loadPrivateProject({
+          allowedLogins,
+          credentialResolver,
+          owner: body.owner,
+          ownerRef: user.sub,
+          repo: body.repo,
+          sort: normalizeProjectSort(body.sort),
+        });
+      } catch (error) {
+        if (error instanceof OutsideServiceError) return { error: "github_unavailable" };
+        throw error;
+      }
       return project ? { project } : { error: "not_found_or_no_access" };
     }))
     // Keyset-paginated achievement details. The account bootstrap carries only the

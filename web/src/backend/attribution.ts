@@ -2,6 +2,11 @@
 // commit-search query). GitHub exposes at most 1,000 search results, so callers persist returned
 // SHAs to make repeated and overlapping scans idempotent.
 
+import { outsideFetch } from "./outside.ts";
+
+// A failed page (recorded for renown_github by outsideFetch) ends the scan with
+// what was found: SHAs are stored idempotently, so a short scan is a floor the
+// next one extends, never a loss.
 const GH = "https://api.github.com";
 const ACCEPT = "application/vnd.github.cloak-preview+json";   // commit search preview accept type
 
@@ -18,10 +23,9 @@ export const fetchAttributionShas = async (query: string, max = 30, token = proc
   for (let page = 1; page <= Math.ceil(capped / 100); page++) {
     const perPage = Math.min(100, capped - shas.length);
     try {
-      const r = await fetch(`${GH}/search/commits?q=${encodeURIComponent(query)}&sort=committer-date&order=desc&per_page=${perPage}&page=${page}`, {
+      const r = await outsideFetch("github", "commit-search", `${GH}/search/commits?q=${encodeURIComponent(query)}&sort=committer-date&order=desc&per_page=${perPage}&page=${page}`, {
         headers: headersFor(token), signal: AbortSignal.timeout(15_000),
       });
-      if (!r.ok) break;
       const j = (await r.json()) as { items?: { sha?: string }[] };
       const items = j.items ?? [];
       for (const item of items) if (item.sha && !shas.includes(item.sha)) shas.push(item.sha);
@@ -41,10 +45,9 @@ export const fetchAttributedRepositories = async (query: string, max = 500, toke
   for (let page = 1; page <= Math.ceil(capped / 100); page++) {
     try {
       const perPage = Math.min(100, capped - (page - 1) * 100);
-      const response = await fetch(`${GH}/search/commits?q=${encodeURIComponent(query)}&sort=committer-date&order=desc&per_page=${perPage}&page=${page}`, {
+      const response = await outsideFetch("github", "commit-search", `${GH}/search/commits?q=${encodeURIComponent(query)}&sort=committer-date&order=desc&per_page=${perPage}&page=${page}`, {
         headers: headersFor(token), signal: AbortSignal.timeout(20_000),
       });
-      if (!response.ok) break;
       const json = (await response.json()) as { items?: { sha?: string; repository?: { full_name?: string } }[] };
       const items = json.items ?? [];
       for (const item of items) {

@@ -1,3 +1,4 @@
+import { OutsideServiceError, outsideFetch, outsideJson } from "./outside.ts";
 // Permission-scoped private repository leaderboard. Repository identity and contribution data
 // live only in this request/response: no project/player_project rows, caches, logs, or public
 // image routes. Every load resolves a linked GitHub grant and rechecks access with GitHub.
@@ -142,6 +143,9 @@ export const loadPrivateProject = async ({
   const bindings = (await credentialResolver.listBindings({ ownerRef, connectorProvider: GITHUB_REPOS_CONNECTOR, status: "active" }))
     .filter((binding) => binding.username && allowed.has(binding.username.toLowerCase()));
 
+  // GitHub failing for every linked identity is not "no access": the route says GitHub is
+  // unavailable instead. Recorded for renown_github.
+  let outage: OutsideServiceError | undefined;
   for (const binding of bindings) {
     const credential = await credentialResolver.resolveCredential({
       bindingId: binding.id,
@@ -154,24 +158,26 @@ export const loadPrivateProject = async ({
     try {
       const lease = await credentialResolver.getAccessToken(credential, { requiredScopes: [GITHUB_PRIVATE_REPO_SCOPE] });
       const headers = githubHeaders(lease.accessToken);
-      const repoResponse = await fetch(`${GH}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, { headers, signal: AbortSignal.timeout(15_000) });
-      if (!repoResponse.ok) continue;
-      const metadata = await repoResponse.json() as GithubRepo;
+      const repoResponse = await outsideFetch("github", "repo", `${GH}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, { headers, signal: AbortSignal.timeout(15_000), expected: [401, 403, 404] });
+      if (!repoResponse.ok) { await repoResponse.body?.cancel(); continue; }
+      const metadata = await outsideJson<GithubRepo>("github", "repo", repoResponse);
       if (!metadata.private || metadata.full_name?.toLowerCase() !== requestedKey || !metadata.name) continue;
 
       let contributions: PrivateContribution[] = [];
-      const statsResponse = await fetch(`${GH}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/stats/contributors`, { headers, signal: AbortSignal.timeout(20_000) }).catch(() => null);
+      const statsResponse = await outsideFetch("github", "contributors", `${GH}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/stats/contributors`, { headers, signal: AbortSignal.timeout(20_000) }).catch(() => null);
       if (statsResponse?.ok) contributions = parseStats(await statsResponse.json() as GithubContributorStat[]);
       if (contributions.length === 0) {
-        const fallback = await fetch(`${GH}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contributors?anon=0&per_page=100`, { headers, signal: AbortSignal.timeout(20_000) }).catch(() => null);
+        const fallback = await outsideFetch("github", "contributors", `${GH}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contributors?anon=0&per_page=100`, { headers, signal: AbortSignal.timeout(20_000) }).catch(() => null);
         if (fallback?.ok) contributions = (await fallback.json() as GithubContributor[]).flatMap((row) => row.login ? [{ login: row.login, commits: Number(row.contributions ?? 0), additions: 0, deletions: 0 }] : []);
       }
       const accounts = await loadRenownAccounts(contributions.map((contribution) => contribution.login));
       return buildPrivateProject({ accounts, contributions, repo: metadata as Required<Pick<GithubRepo, "full_name" | "name" | "private">> & GithubRepo, sort, viewerLogins: allowedLogins });
-    } catch {
+    } catch (error) {
+      if (error instanceof OutsideServiceError) outage ??= error;
       // Try the next linked GitHub identity. A user may access an organization repository from
       // only one of several linked accounts.
     }
   }
+  if (outage) throw outage;
   return null;
 };

@@ -1,3 +1,4 @@
+import { githubUserFromToken, OutsideServiceError, outsideFetch, outsideJson } from "./outside.ts";
 // Authenticated private-repository discovery. Private repository identities are deliberately
 // fetched live from GitHub and returned only to the session owner; they are never inserted into
 // projects/player_projects, logged, or mixed into public repository loaders.
@@ -30,9 +31,16 @@ export const loadAccessiblePrivateRepos = async (token: string, allowedLogins: s
   const page = Math.max(1, Math.min(100, Math.floor(Number(options.page) || 1)));
   const perPage = Math.max(1, Math.min(50, Math.floor(Number(options.perPage) || 24)));
   const query = String(options.query ?? "").trim().slice(0, 100);
-  const userResponse = await fetch(`${GH}/user`, { headers: headers(token), signal: AbortSignal.timeout(15_000) }).catch(() => null);
-  if (!userResponse?.ok) return { repos: [], needsGithubAuth: true, reason: "Sign in with GitHub to load private repositories.", page, perPage, total: 0, totalPages: 0, hasMore: false, query };
-  const login = String(((await userResponse.json()) as { login?: string }).login ?? "");
+  // GitHub failing is said as such (and recorded for renown_github), not as a sign-in problem.
+  const unavailable = (reason: string) => ({ repos: [], needsGithubAuth: false, reason, page, perPage, total: 0, totalPages: 0, hasMore: false, query });
+  const found = await githubUserFromToken(token);
+  if ("error" in found) {
+    return found.error === "invalid or expired github token"
+      ? { repos: [], needsGithubAuth: true, reason: "Sign in with GitHub to load private repositories.", page, perPage, total: 0, totalPages: 0, hasMore: false, query }
+      : unavailable(found.error);
+  }
+  const { response: userResponse } = found;
+  const login = String(found.user.login ?? "");
   if (!login || !allowedLogins.some((allowed) => allowed.toLowerCase() === login.toLowerCase())) {
     return { repos: [], needsGithubAuth: true, reason: "This session is not backed by one of your linked GitHub accounts.", page, perPage, total: 0, totalPages: 0, hasMore: false, query };
   }
@@ -43,9 +51,18 @@ export const loadAccessiblePrivateRepos = async (token: string, allowedLogins: s
   // returns total_count, which gives the UI real numbered pages instead of a guessed next button.
   const search = query ? `${query} in:name is:private` : "is:private";
   const endpoint = `${GH}/search/repositories?q=${encodeURIComponent(search)}&sort=updated&order=desc&per_page=${perPage}&page=${page}`;
-  const response = await fetch(endpoint, { headers: headers(token), signal: AbortSignal.timeout(20_000) }).catch(() => null);
-  if (!response?.ok) return { repos: [], needsGithubAuth: true, reason: "GitHub did not allow private repository access. Reconnect GitHub to grant it.", page, perPage, total: 0, totalPages: 0, hasMore: false, query };
-  const payload = await response.json() as GithubRepo[] | { items?: GithubRepo[]; total_count?: number };
+  let response: Response;
+  try {
+    response = await outsideFetch("github", "repo-search", endpoint, { headers: headers(token), signal: AbortSignal.timeout(20_000), expected: [401, 403, 422] });
+  } catch (error) {
+    if (!(error instanceof OutsideServiceError)) throw error;
+    return unavailable(error.kind === "busy" ? "GitHub is rate limiting right now; try again in a few minutes." : "GitHub couldn't be reached to list private repositories; try again shortly.");
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    return { repos: [], needsGithubAuth: true, reason: "GitHub did not allow private repository access. Reconnect GitHub to grant it.", page, perPage, total: 0, totalPages: 0, hasMore: false, query };
+  }
+  const payload = await outsideJson<GithubRepo[] | { items?: GithubRepo[]; total_count?: number }>("github", "repo-search", response);
   const rows = Array.isArray(payload) ? payload : (payload.items ?? []);
   const repos = rows.filter((repo) => repo.private && repo.full_name);
   const total = Array.isArray(payload) ? repos.length : Math.max(0, Number(payload.total_count ?? rows.length));
